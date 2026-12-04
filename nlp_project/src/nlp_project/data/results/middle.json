@@ -12,7 +12,7 @@
     "prompt": "Solve the following math problem. Think step by step, then give the final answer on the last line in the form 'Final answer: <number>'.\n\nProblem: {question}"
   },
   "n": 206,
-  "accuracy": 78.64,
+  "accuracy": 84.82,
   "results": [
     {
       "idx": 0,

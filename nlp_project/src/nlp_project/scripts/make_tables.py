@@ -6,14 +6,19 @@ model. It only reads results/<condition>.jsonl, so you can rerun it as often
 as you like, for example after adding a new bin type.
 
 Tables (each one is printed and written as LaTeX to tables/)
-  headline   accuracy, no-answer count, change vs. clean, flips, answer
-             changes and McNemar p per condition, over all problems
+  headline   accuracy, no-answer count, flips, and a p-value per condition,
+             over all problems
   bins_<x>   accuracy per bin for each bin type in BIN_TYPES, with the change
-             from clean within the same bin in parentheses and the no-answer
-             count in brackets
+             from baseline within the same bin in parentheses and a p-value
+             against baseline. Bin types are sentence length and solution steps
   bin_ids    which problem ids are in each bin
-  flips      problems that were right when clean and wrong with the distractor,
-             marking the ones where the model used the distractor's number
+  flips      problems that were right on baseline and then either gave a wrong
+             answer or no final answer. A missing answer is not counted as wrong.
+             Stars mark wrong answers that used the distractor's number.
+  mentions   for each distractor placement, how often the reasoning mentions
+             the distractor, and whether that answer is right or wrong.
+             per_problem.csv also has a mentioned_<condition> column (1 or 0)
+             so the same check can be sliced per problem
 
 It also saves each finished condition as one JSON file, results/<condition>.json
 (the .jsonl files stay as the working files the eval scripts append to).
@@ -33,6 +38,7 @@ import argparse
 import json
 import math
 import os
+import re
 import textwrap
 import urllib.request
 from pathlib import Path
@@ -130,12 +136,14 @@ BIN_TYPES = [
         "name": "length",
         "title": "problem length (sentences in the original problem)",
         "value": problem_length,
+        "p_value": False,
         "bins": [("3 sentences", 3, 3), ("4 sentences", 4, 4), ("5+ sentences", 5, 99)],
     },
     {
         "name": "steps",
         "title": "reasoning steps (calculations in the GSM8K solution)",
         "value": reasoning_steps,
+        "p_value": False,
         "bins": [("1-2 steps", 1, 2), ("3 steps", 3, 3), ("4 steps", 4, 4), ("5+ steps", 5, 99)],
     },
 ]
@@ -152,6 +160,38 @@ def bin_label(value, bins) -> str:
 # =======================================================================
 # 3. Statistics
 # =======================================================================
+
+# Words that do not identify a distractor sentence. A mention requires the
+# distractor's number plus one remaining word that the original question
+# does not already use, so a calculation that happens to land on the same
+# number does not count.
+_MENTION_STOP = set(
+    "a an the of to for in on at by with from and or is are was were be been "
+    "being it its this that these those has have had he she they his her their "
+    "not but if then so as than per every each into out over after before about "
+    "while when where which who one two".split()
+)
+
+
+def content_words(text: str) -> set[str]:
+    """Content words of a sentence, lowercased, for the mention check."""
+    return {w for w in re.findall(r"[a-z']+", (text or "").lower())
+            if w not in _MENTION_STOP and len(w) > 3}
+
+
+def mentions_distractor(row: dict, output: str) -> bool:
+    """True when the reasoning brings up this problem's distractor.
+
+    The check uses only the text before the Final answer line. The distractor's
+    number has to appear there, and so does a word from the distractor sentence
+    that is not already in the original question."""
+    reasoning = re.split(r"final answer", output or "", flags=re.I)[0]
+    num = distractor_number(row["distractor"])
+    if num is None or num not in numbers_in(reasoning):
+        return False
+    extra = content_words(row["distractor"]) - content_words(row["question"])
+    return bool(extra & content_words(reasoning))
+
 
 def mcnemar_p(b: int, c: int) -> float:
     """Exact two-sided McNemar test on the discordant pairs
@@ -227,23 +267,43 @@ def print_table(title: str, header: list, rows: list):
     print(line)
 
 
-def write_tex(name: str, colspec: str, header: list, rows: list):
+def latex_text(value) -> str:
+    # % starts a comment in LaTeX, and & starts the next cell.
+    return str(value).replace("%", "\\%").replace("&", "\\&")
+
+
+def stacked(*lines) -> str:
+    """A column title broken over several lines, so the table stays narrow."""
+    return "\\shortstack{" + "\\\\".join(latex_text(line) for line in lines) + "}"
+
+
+def write_tex(name: str, colspec: str, header: list, rows: list, tex_header=None,
+              tight: bool = False):
     """Write a booktabs tabular to tables/<name>.tex. In the paper, put it
     inside your own table environment with \\input{tables/<name>.tex} and add
-    \\usepackage{booktabs}. Captions and labels go in the paper's .tex file."""
+    \\usepackage{booktabs}.
+
+    tex_header replaces the printed header when a column title needs LaTeX,
+    such as a line break. tight uses a smaller font and narrower gaps."""
     os.makedirs(TABLES_DIR, exist_ok=True)
-    header = [h.replace("%", "\\%") for h in header]  # % starts a comment in LaTeX
+    header_cells = tex_header if tex_header is not None else [latex_text(h) for h in header]
     # Lets LaTeX Workshop build tables.tex when one of these fragments is open.
-    lines = ["% !TEX root = tables.tex",
-             f"\\begin{{tabular}}{{{colspec}}}", "\\toprule",
-             " & ".join(header) + " \\\\", "\\midrule"]
-    lines += [" & ".join(r) + " \\\\" for r in rows]
-    lines += ["\\bottomrule", "\\end{tabular}", ""]
+    lines = ["% !TEX root = tables.tex"]
+    if tight:
+        lines.append("{\\small\\setlength{\\tabcolsep}{4pt}%")
+    lines += [f"\\begin{{tabular}}{{{colspec}}}", "\\toprule",
+              " & ".join(header_cells) + " \\\\", "\\midrule"]
+    lines += [" & ".join(latex_text(c) for c in r) + " \\\\" for r in rows]
+    lines.append("\\bottomrule")
+    lines.append("\\end{tabular}")
+    if tight:
+        lines.append("}")
+    lines.append("")
     with open(os.path.join(TABLES_DIR, f"{name}.tex"), "w") as f:
         f.write("\n".join(lines))
 
 
-def write_viewer(sections: list[tuple[str, str]]):
+def write_viewer(sections: list[tuple[str, str]], note: str = ""):
     """Write tables.tex, a document that includes every fragment and compiles to a PDF.
 
     Wide tables are scaled to the page. Open tables.tex in LaTeX Workshop and
@@ -256,17 +316,32 @@ def write_viewer(sections: list[tuple[str, str]]):
         "\\usepackage{booktabs}",
         "\\usepackage{array}",
         "\\usepackage{graphicx}",
+        "\\newsavebox{\\tablebox}",
         "\\begin{document}",
-        "No answer is the number of outputs with no \\texttt{Final answer} line. "
-        "There is no result to score, and the problem counts as wrong. "
-        "In the bin tables that count is in brackets.",
+        "No answer is an output with no \\texttt{Final answer} line. "
+        "It is its own outcome, not a wrong answer, and it is left out of the accuracy. "
+        "Correct is the number of matching final answers. "
+        "Incorrect is the number of final answers that do not match. "
+        "Accuracy is correct divided by correct plus incorrect. "
+        "The McNemar p-value is an exact two-sided test against baseline "
+        "on problems where both runs produced a final answer, "
+        "comparing a right answer that became wrong with a wrong answer that became right.",
         "",
     ]
+    if note:
+        parts += [note, ""]
     for title, name in sections:
+        # Scale a table down only when it is wider than the page. Always
+        # scaling to \\textwidth stretches a narrow table across the margins.
         parts += [
             f"\\section*{{{title}}}",
             "\\begin{center}",
-            f"\\resizebox{{\\textwidth}}{{!}}{{\\input{{{name}.tex}}}}",
+            f"\\sbox{{\\tablebox}}{{\\input{{{name}.tex}}}}",
+            "\\ifdim\\wd\\tablebox>\\textwidth",
+            "  \\resizebox{\\textwidth}{!}{\\usebox{\\tablebox}}",
+            "\\else",
+            "  \\usebox{\\tablebox}",
+            "\\fi",
             "\\end{center}",
         ]
     parts += ["\\end{document}", ""]
@@ -311,51 +386,76 @@ def main():
 
     results = load_finished_results(all_ids)
     if "baseline" not in results:
-        print("Run eval_baseline.py first: every table compares against the clean condition.")
+        print("Run eval_baseline.py first: every table compares against the baseline condition.")
         return
     conds = [c for c in CONDITIONS if c in results]
     positions = [c for c in conds if c != "baseline"]
     clean = results["baseline"]
+    labels = {**LABELS, "baseline": "Baseline"}
+
+    def answered(rec) -> bool:
+        """A final-answer line was parsed. Cut-off outputs are a third outcome,
+        not a wrong answer."""
+        return rec["parse"] == "final_answer_line"
+
+    def is_wrong(rec) -> bool:
+        """A final answer was given and it does not match the gold answer."""
+        return answered(rec) and not rec["correct"]
 
     def acc(c, ids):
-        """Accuracy (%) of condition c on a set of problem ids."""
-        return 100 * sum(results[c][i]["correct"] for i in ids) / len(ids)
+        """Accuracy (%) among problems that produced a final answer.
+        Outputs with no final answer are left out of both the numerator and
+        the denominator."""
+        scored = [i for i in ids if answered(results[c][i])]
+        if not scored:
+            return 0.0
+        return 100 * sum(results[c][i]["correct"] for i in scored) / len(scored)
 
     def no_answer(c, ids):
-        """Problems whose output has no Final answer line, so there is no result.
-        In these runs every one of them also hit the token limit."""
-        return sum(results[c][i]["parse"] != "final_answer_line" for i in ids)
+        """Problems whose output has no Final answer line."""
+        return sum(not answered(results[c][i]) for i in ids)
 
     # ---- Table 1: headline ---------------------------------------------------
-    # Flips: correct when clean -> wrong with the distractor (and the reverse).
-    # Answer changed: the parsed answer differs from the clean answer at all,
-    # which also catches one wrong answer turning into a different wrong one.
-    head = ["Condition", "n", "Accuracy (%)", "No answer", "Change vs. clean", "Correct to wrong",
-            "Wrong to correct", "Answer changed (%)", "McNemar p"]
+    # Flips: correct on baseline -> wrong with the distractor (and the reverse).
+    head = ["Condition", "n", "Accuracy (%)", "Correct", "Incorrect", "No answer",
+            "Correct to wrong", "Wrong to correct", "McNemar p-value"]
     txt, tex = [], []
     for c in conds:
         a = acc(c, all_ids)
-        missing = no_answer(c, all_ids)
+        n_correct = sum(results[c][i]["correct"] for i in all_ids)
+        n_incorrect = sum(is_wrong(results[c][i]) for i in all_ids)
+        missing = str(no_answer(c, all_ids))
+        counts = [n_correct, n_incorrect]
         if c == "baseline":
-            txt.append([LABELS[c], len(all_ids), f"{a:.1f}", missing] + ["-"] * 5)
-            tex.append([LABELS[c], str(len(all_ids)), f"{a:.1f}", str(missing)] + ["--"] * 5)
+            txt.append([labels[c], len(all_ids), f"{a:.1f}"] + counts + [missing] + ["-"] * 3)
+            tex.append([labels[c], str(len(all_ids)), f"{a:.1f}"] + [str(x) for x in counts] + [missing] + ["--"] * 3)
             continue
-        d = a - acc("baseline", all_ids)
-        b = sum(clean[i]["correct"] and not results[c][i]["correct"] for i in all_ids)
-        g = sum(not clean[i]["correct"] and results[c][i]["correct"] for i in all_ids)
-        changed = 100 * sum(results[c][i]["pred"] != clean[i]["pred"] for i in all_ids) / len(all_ids)
+        # Only pairs where both runs gave a final answer. A missing answer is
+        # not a wrong answer, so it does not enter the flip counts or the test.
+        paired = [i for i in all_ids if answered(clean[i]) and answered(results[c][i])]
+        b = sum(clean[i]["correct"] and is_wrong(results[c][i]) for i in paired)
+        g = sum(is_wrong(clean[i]) and results[c][i]["correct"] for i in paired)
         p = mcnemar_p(b, g)
-        txt.append([LABELS[c], len(all_ids), f"{a:.1f}", missing, fmt_drop(d), b, g,
-                    f"{changed:.1f}", fmt_p(p)])
-        tex.append([LABELS[c], str(len(all_ids)), f"{a:.1f}", str(missing), tex_drop(d), str(b), str(g),
-                    f"{changed:.1f}", fmt_p(p, tex=True)])
+        txt.append([labels[c], len(all_ids), f"{a:.1f}"] + counts + [missing, b, g, fmt_p(p)])
+        tex.append([labels[c], str(len(all_ids)), f"{a:.1f}"] + [str(x) for x in counts] + [missing, str(b), str(g),
+                    fmt_p(p, tex=True)])
     print_table("Table 1. Accuracy by condition (all problems)", head, txt)
-    write_tex("headline", "l" + "r" * 8, head, tex)
+    tex_header = [
+        "Condition", "n",
+        stacked("Accuracy", "(%)"),
+        "Correct",
+        "Incorrect",
+        stacked("No", "answer"),
+        stacked("Correct", "to wrong"),
+        stacked("Wrong", "to correct"),
+        stacked("McNemar", "p-value"),
+    ]
+    write_tex("headline", "@{}lrrrrrrrr@{}", head, tex, tex_header=tex_header, tight=True)
     viewer = [("Accuracy by condition (all problems)", "headline")]
 
     # ---- One table per bin type ---------------------------------------------
-    # Rows are bins, columns are conditions. Each position cell shows accuracy
-    # and, in parentheses, the change from clean within the SAME bin, which
+    # Rows are bins, columns are conditions. A distractor accuracy cell also
+    # shows, in parentheses, the change from baseline within the SAME bin, which
     # separates "this bin is harder" from "distractors hurt more here".
     values = {}       # bin type name -> {problem id: value}
     membership = []   # (bin type name, bin label, ids) for the id table
@@ -363,29 +463,58 @@ def main():
         values[bt["name"]] = {i: bt["value"](row_by_id[i]) for i in all_ids}
         label_of = {i: bin_label(v, bt["bins"]) for i, v in values[bt["name"]].items()}
 
-        head = ["Bin", "n"] + [LABELS[c] for c in conds]
+        show_p = bt.get("p_value", True)
+        head = ["Bin", "n"]
+        tex_header = ["Bin", "n"]
+        for c in conds:
+            if show_p:
+                head.append(labels[c])
+                tex_header.append(labels[c])
+                if c != "baseline":
+                    head.append("McNemar p-value")
+                    tex_header.append("McNemar p-value")
+            else:
+                head.append(f"{labels[c]} (%)")
+                tex_header.append(stacked(labels[c], "(%)"))
+        n_metric = len(head) - 2
         txt, tex = [], []
         for label, _, _ in bt["bins"]:
             ids = [i for i in all_ids if label_of[i] == label]
             membership.append((bt["name"], label, ids))
             if not ids:
-                txt.append([label, 0] + ["-"] * len(conds))
-                tex.append([label, "0"] + ["--"] * len(conds))
+                txt.append([label, 0] + ["-"] * n_metric)
+                tex.append([label, "0"] + ["--"] * n_metric)
                 continue
             base = acc("baseline", ids)
-            t_cells = [f"{base:.1f} [{no_answer('baseline', ids)}]"]
-            x_cells = [f"{base:.1f} [{no_answer('baseline', ids)}]"]
-            for c in positions:
+            t_cells, x_cells = [], []
+            for c in conds:
                 a = acc(c, ids)
-                missing = no_answer(c, ids)
-                t_cells.append(f"{a:.1f} ({fmt_drop(a - base)}) [{missing}]")
-                x_cells.append(f"{a:.1f} ({tex_drop(a - base)}) [{missing}]")
+                if c == "baseline":
+                    t_cells.append(f"{a:.1f}")
+                    x_cells.append(f"{a:.1f}")
+                else:
+                    cell_t = f"{a:.1f} ({fmt_drop(a - base)})"
+                    cell_x = f"{a:.1f} ({tex_drop(a - base)})"
+                    if show_p:
+                        paired = [i for i in ids if answered(clean[i]) and answered(results[c][i])]
+                        b = sum(clean[i]["correct"] and is_wrong(results[c][i]) for i in paired)
+                        g = sum(is_wrong(clean[i]) and results[c][i]["correct"] for i in paired)
+                        p_value = mcnemar_p(b, g)
+                        t_cells += [cell_t, fmt_p(p_value)]
+                        x_cells += [cell_x, fmt_p(p_value, tex=True)]
+                    else:
+                        t_cells.append(cell_t)
+                        x_cells.append(cell_x)
             txt.append([label, len(ids)] + t_cells)
             tex.append([label, str(len(ids))] + x_cells)
-        print_table(f"Table {t_num}. Accuracy by {bt['title']}  "
-                    "[accuracy %, change vs. clean in parentheses, no answer in brackets]", head, txt)
-        write_tex(f"bins_{bt['name']}", "lr" + "r" * len(conds), head, tex)
-        viewer.append((f"Accuracy by {bt['title']}", f"bins_{bt['name']}"))
+        note = ("[accuracy %, change vs. baseline in parentheses; "
+                "McNemar p-value is against baseline in that bin]" if show_p else
+                "[accuracy %, change vs. baseline in parentheses]")
+        print_table(f"Table {t_num}. Accuracy by {bt['title']}  {note}", head, txt)
+        colspec = "lr" + "".join("r" if c == "baseline" or not show_p else "rr" for c in conds)
+        name = f"bins_{bt['name']}"
+        write_tex(name, colspec, head, tex, tex_header=tex_header)
+        viewer.append((f"Accuracy by {bt['title']}", name))
     t_next = len(BIN_TYPES) + 2
 
     # How much the bin types overlap (e.g. long problems also needing more
@@ -408,13 +537,14 @@ def main():
 
     # ---- Flips, and whether the model used the distractor's number -----------
     # "Used the distractor number": the distractor's number shows up in the
-    # model's reasoning for that condition but NOT in its clean reasoning, so
+    # model's reasoning for that condition but NOT in its baseline reasoning, so
     # the model likely calculated with it rather than getting derailed some
     # other way.
     if positions:
         txt, tex, lists = [], [], []
         for c in positions:
-            flips = [i for i in all_ids if clean[i]["correct"] and not results[c][i]["correct"]]
+            flips = [i for i in all_ids if clean[i]["correct"] and is_wrong(results[c][i])]
+            no_ans = [i for i in all_ids if clean[i]["correct"] and not answered(results[c][i])]
             used = []
             for i in flips:
                 num = distractor_number(row_by_id[i]["distractor"])
@@ -422,17 +552,77 @@ def main():
                         and num not in numbers_in(clean[i]["output"])):
                     used.append(i)
             marked = ", ".join(f"{i}*" if i in used else str(i) for i in flips) or "none"
-            missing = sum(results[c][i]["parse"] != "final_answer_line" for i in flips)
-            txt.append([LABELS[c], len(flips), missing, len(used)])
-            tex.append([LABELS[c], str(len(flips)), str(missing), str(len(used)), marked])
-            lists.append((LABELS[c], len(flips), marked))
-        head = ["Condition", "Correct to wrong", "No answer", "Used distractor number", "Problem ids"]
-        print_table(f"Table {t_next + 1}. Flips (correct when clean, wrong with the distractor)",
+            txt.append([labels[c], len(flips), len(no_ans), len(used)])
+            tex.append([labels[c], str(len(flips)), str(len(no_ans)), str(len(used)), marked])
+            lists.append((labels[c], len(flips), marked))
+        head = ["Condition", "Correct to wrong", "Correct to no answer", "Used distractor number", "Problem ids"]
+        print_table(f"Table {t_next + 1}. Flips (correct on baseline, wrong answer or no answer)",
                     head[:4], txt)
         for label, n, marked in lists:
             print(f"  {label} (n={n}, * = used distractor number):\n{wrap(marked)}")
         write_tex("flips", "lrrrp{0.45\\linewidth}", head, tex)
-        viewer.append(("Flips (correct when clean, wrong with the distractor)", "flips"))
+        viewer.append(("Flips (correct on baseline, then a wrong answer or no answer)", "flips"))
+
+    # ---- Did the reasoning mention the distractor, and was the answer right ---
+    # Same rule as distractor_mentions.md. "Mentioned, wrong, baseline correct"
+    # is a right answer that became wrong in a response that brought the
+    # distractor up. Mentioning it does not by itself prove the sentence caused
+    # the error. mention_flags feeds per_problem.csv below.
+    mention_flags = {}
+    if positions:
+        mention_flags = {
+            c: {i: mentions_distractor(row_by_id[i], results[c][i].get("output") or "")
+                for i in all_ids}
+            for c in positions
+        }
+        head = ["Condition", "Mentioned (%)", "Accuracy (%)", "Correct", "Incorrect", "No answer",
+                "Correct to wrong", "Wrong to correct", "McNemar p-value"]
+        txt, tex = [], []
+        for c in positions:
+            n_right = n_recover = n_wrong = n_flip = n_none = 0
+            for i in all_ids:
+                if not mention_flags[c][i]:
+                    continue
+                rec, base = results[c][i], clean[i]
+                if not answered(rec):
+                    n_none += 1
+                    continue
+                if rec["correct"]:
+                    n_right += 1
+                    if is_wrong(base):
+                        n_recover += 1
+                else:
+                    n_wrong += 1
+                    if base["correct"]:
+                        n_flip += 1
+            # Same columns as the headline table, restricted to responses whose
+            # reasoning mentions the distractor. Accuracy leaves out no-answer.
+            # McNemar compares correct-to-wrong with wrong-to-correct, and only
+            # when both runs gave a final answer.
+            n_mentioned = n_right + n_wrong + n_none
+            n_scored = n_right + n_wrong
+            # Share of all responses for this condition, not just scored ones.
+            mentioned = f"{100 * n_mentioned / len(all_ids):.1f}" if all_ids else "-"
+            accuracy = f"{100 * n_right / n_scored:.1f}" if n_scored else "-"
+            p = mcnemar_p(n_flip, n_recover)
+            row = [labels[c], mentioned, accuracy, n_right, n_wrong, n_none, n_flip, n_recover, fmt_p(p)]
+            txt.append(row)
+            tex.append([labels[c], mentioned, accuracy, str(n_right), str(n_wrong),
+                        str(n_none), str(n_flip), str(n_recover), fmt_p(p, tex=True)])
+        print_table(f"Table {t_next + 2}. Distractor mentioned in the reasoning", head, txt)
+        tex_header = [
+            "Condition",
+            stacked("Mentioned", "(%)"),
+            stacked("Accuracy", "(%)"),
+            "Correct",
+            "Incorrect",
+            stacked("No", "answer"),
+            stacked("Correct", "to wrong"),
+            stacked("Wrong", "to correct"),
+            stacked("McNemar", "p-value"),
+        ]
+        write_tex("mentions", "@{}lrrrrrrrr@{}", head, tex, tex_header=tex_header, tight=True)
+        viewer.append(("Distractor mentioned in the reasoning", "mentions"))
 
     # ---- Answer parsing check -------------------------------------------------
     # Outputs without a 'Final answer' line or cut off at the token limit are
@@ -464,11 +654,16 @@ def main():
           + ", ".join(f"{RESULTS_DIR}/{c}.json" for c in conds))
 
     # ---- One row per problem, for your own slicing ----------------------------
+    mention_cols = [f"mentioned_{c}" for c in positions]
+    no_answer_cols = [f"no_answer_{c}" for c in conds]
     with open(os.path.join(RESULTS_DIR, "per_problem.csv"), "w") as f:
-        f.write(",".join(["idx"] + names + [f"correct_{c}" for c in conds]) + "\n")
+        f.write(",".join(["idx"] + names + [f"correct_{c}" for c in conds]
+                         + no_answer_cols + mention_cols) + "\n")
         for i in all_ids:
             f.write(",".join([str(i)] + [str(values[n][i]) for n in names]
-                             + [str(int(results[c][i]["correct"])) for c in conds]) + "\n")
+                             + [str(int(results[c][i]["correct"])) for c in conds]
+                             + [str(int(not answered(results[c][i]))) for c in conds]
+                             + [str(int(mention_flags[c][i])) for c in positions]) + "\n")
     write_viewer(viewer)
     print(f"\nLaTeX tables written to {TABLES_DIR}/ (open tables.tex to build a PDF), "
           f"per-problem results to {RESULTS_DIR}/per_problem.csv")
