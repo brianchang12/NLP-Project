@@ -17,7 +17,7 @@ nlp_project/src/nlp_project/
 notebooks/          Colab runners for the same scripts
 ```
 
-Scripts locate `data/` from their own path, so they can be run from the repo root.
+Scripts locate `data/` from their own path, so they can be run from the repo root. Data folder is not included in our zip submission.
 
 ## Pipeline
 
