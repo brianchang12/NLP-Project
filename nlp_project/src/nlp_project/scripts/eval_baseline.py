@@ -210,9 +210,9 @@ def parse_answer(output: str):
     """Return (predicted number, how it was found).
 
     Uses the last 'Final answer: <number>' in the output (markdown like
-    '**Final answer:** $18' is fine). Strict scoring: if there is no such line,
+    '**Final answer:** $18' is fine). If there is no such line,
     for example because the output was cut off at MAX_NEW_TOKENS, there is no
-    prediction and the problem counts as wrong. Taking the last number in a
+    prediction and the problem counts as no answer. Taking the last number in a
     cut-off output instead can score it correct by luck.
     """
     hits = re.findall(r"final answer[^0-9\-]{0,20}(" + NUMBER_RE + ")", output, flags=re.I)

@@ -13,6 +13,7 @@ nlp_project/src/nlp_project/
     problems/       problem_ids.json
     distractors/    generated rows, review output, and resume log
     samples/        validation_sample.json
+    results/        eval jsonl files, snapshots, and latex/
 notebooks/          Colab runners for the same scripts
 ```
 
@@ -54,17 +55,22 @@ Run these in order from the repo root.
 
    Writes `data/samples/validation_sample.json`.
 
-5. **Evaluate.** Run Qwen3.5-2B on the clean problems and on the same distractor at the beginning, middle, and just before the question. Each script resumes from `results/<condition>.jsonl`. Then build the tables.
+5. **Evaluate.** Run Qwen3.5-2B on the clean problems and on the same distractor at the beginning, middle, and just before the question. Each script resumes, so a rerun skips problems already in that condition's jsonl. The eval scripts default to `results/` at the repo root. `make_tables.py` reads `data/results`, so pass that directory.
 
    ```bash
-   python nlp_project/src/nlp_project/scripts/eval_baseline.py
-   python nlp_project/src/nlp_project/scripts/eval_beginning.py
-   python nlp_project/src/nlp_project/scripts/eval_middle.py
-   python nlp_project/src/nlp_project/scripts/eval_before_question.py
+   OUT=nlp_project/src/nlp_project/data/results
+   python nlp_project/src/nlp_project/scripts/eval_baseline.py --out-dir "$OUT"
+   python nlp_project/src/nlp_project/scripts/eval_beginning.py --out-dir "$OUT"
+   python nlp_project/src/nlp_project/scripts/eval_middle.py --out-dir "$OUT"
+   python nlp_project/src/nlp_project/scripts/eval_before_question.py --out-dir "$OUT"
    python nlp_project/src/nlp_project/scripts/make_tables.py
    ```
 
-   Writes `results/` and `tables/` at the repo root. `make_tables.py` only reads those result files.
+   Add `--limit 4` to any eval script to try the first four problems. `make_tables.py` does not load the model. Once the four jsonl files are complete, rerun it alone to rebuild the tables. It writes `data/results/latex/`. From that directory, compile `tables.tex` to refresh `tables.pdf`:
+
+   ```bash
+   tectonic nlp_project/src/nlp_project/data/results/latex/tables.tex
+   ```
 
 ## Notebooks
 
@@ -73,7 +79,7 @@ Run these in order from the repo root.
 - `run_select_problems.ipynb`
 - `run_generate_distractors.ipynb` (GPU; set `HF_TOKEN` in Colab secrets)
 - `run_review.ipynb` (apply review, then sample)
-- `run_qwen_eval.ipynb` (GPU; the four eval scripts, then `make_tables.py`)
+- `run_qwen_eval.ipynb` (GPU; the four eval scripts, then `make_tables.py`). The notebook calls the eval scripts without `--out-dir`, so those runs land in `results/` at the project root. Pass the `data/results` path above if the tables should use that run.
 
 Each notebook mounts Drive, changes into the project directory, and runs the script paths above.
 

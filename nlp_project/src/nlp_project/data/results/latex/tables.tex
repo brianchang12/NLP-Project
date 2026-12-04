@@ -3,28 +3,63 @@
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{graphicx}
+\newsavebox{\tablebox}
 \begin{document}
-No answer is the number of outputs with no \texttt{Final answer} line. There is no result to score, and the problem counts as wrong. In the bin tables that count is in brackets.
+No answer is an output with no \texttt{Final answer} line. It is its own outcome, not a wrong answer, and it is left out of the accuracy. Correct is the number of matching final answers. Incorrect is the number of final answers that do not match. Accuracy is correct divided by correct plus incorrect. The McNemar p-value is an exact two-sided test against baseline on problems where both runs produced a final answer, comparing a right answer that became wrong with a wrong answer that became right.
 
 \section*{Accuracy by condition (all problems)}
 \begin{center}
-\resizebox{\textwidth}{!}{\input{headline.tex}}
+\sbox{\tablebox}{\input{headline.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
 \end{center}
 \section*{Accuracy by problem length (sentences in the original problem)}
 \begin{center}
-\resizebox{\textwidth}{!}{\input{bins_length.tex}}
+\sbox{\tablebox}{\input{bins_length.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
 \end{center}
 \section*{Accuracy by reasoning steps (calculations in the GSM8K solution)}
 \begin{center}
-\resizebox{\textwidth}{!}{\input{bins_steps.tex}}
+\sbox{\tablebox}{\input{bins_steps.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
 \end{center}
 \section*{Problem ids in each bin}
 \begin{center}
-\resizebox{\textwidth}{!}{\input{bin_ids.tex}}
+\sbox{\tablebox}{\input{bin_ids.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
 \end{center}
-\section*{Flips (correct when clean, wrong with the distractor)}
+\section*{Flips (correct on baseline, then a wrong answer or no answer)}
 \begin{center}
-\resizebox{\textwidth}{!}{\input{flips.tex}}
+\sbox{\tablebox}{\input{flips.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
+\end{center}
+\section*{Distractor mentioned in the reasoning}
+\begin{center}
+\sbox{\tablebox}{\input{mentions.tex}}
+\ifdim\wd\tablebox>\textwidth
+  \resizebox{\textwidth}{!}{\usebox{\tablebox}}
+\else
+  \usebox{\tablebox}
+\fi
 \end{center}
 \end{document}
 
